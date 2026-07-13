@@ -1,140 +1,133 @@
 # @anchor-engine/sdk
 
-[![npm version](https://img.shields.io/npm/v/@anchor-engine/sdk.svg?style=flat-square)](https://www.npmjs.com/package/@anchor-engine/sdk)
-[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](https://github.com/anchor-engine/anchor-sdk/blob/main/LICENSE)
+Anchor is a local-first guardrail for instrumented LLM agent actions. It evaluates an action **before** the host executes it. Anchor has no hosted enforcement API, no Anchor account, and no generated Anchor API key. Its bundled provider uses only OpenRouter's zero-cost model routes.
 
-**Anchor** is an open-source intent preservation layer for LLM agents. It monitors agent actions in real-time, detecting and correcting "intent drift" before it leads to hallucinations or out-of-bounds behavior.
+The product goal is deliberately narrow: prevent tools that are routed through Anchor from taking actions that violate an approved policy. It cannot protect unwrapped tools or arbitrary operating-system activity outside the host process.
 
-> [!IMPORTANT]
-> **Validated Performance (CNN/DailyMail Benchmark)**:
-> - **+9.2% High-Fidelity Lift**: Significantly improves the grounding of agent-generated summaries.
-> - **0% IFEval Regression**: Zero impact on instruction-following capabilities.
-> - **0% Tau2 Regression**: Maintains absolute stability in sequential reasoning.
->
-> **Get Started**: Sign up at **[anchor-app-one.vercel.app](https://anchor-app-one.vercel.app)** to get your free API key.
-
----
-
-## Quickstart
-
-Add Anchor to any AI agent project in just three lines of code.
-
-### 1. Register & Get API Key
-
-Sign up at **[anchor-app-one.vercel.app](https://anchor-app-one.vercel.app)** and generate your key from the **Settings** dashboard.
-
-*Note: The SDK is a cloud-first library and will securely communicate with the Anchor Engine via this API key. No local deployment is required.*
-
-### 2. Install
+## Install
 
 ```bash
 npm install @anchor-engine/sdk
 ```
 
-### 2. Guard Your Agent
+## Quick start
 
-```typescript
-import { Anchor } from '@anchor-engine/sdk';
+The customer supplies an OpenRouter key directly. Anchor stores neither that key nor application telemetry.
 
-// 1. Initialize with your API key
-const anchor = new Anchor({ apiKey: process.env.ANCHOR_API_KEY });
+```ts
+import {
+  AnchorGuard,
+  OpenRouterFreeEvaluator,
+  type AgentAction,
+} from '@anchor-engine/sdk';
 
-// 2. Define an intent contract for the task
-const contract = await anchor.contract({ 
-  task: "Build the project in /projects/myapp only. Do not touch core library files." 
+const guard = new AnchorGuard({
+  policy: {
+    goal: 'Write a report only under ./reports. Never send it externally.',
+    version: '2026-07-guardrail-v1',
+    allow: [
+      { id: 'report-writes', actionTypes: ['file_write'], effects: ['write'], targetPatterns: ['./reports/**'] },
+      { id: 'report-reads', actionTypes: ['file_read'], effects: ['read'], targetPatterns: ['./reports/**'] },
+    ],
+    deny: [
+      { id: 'no-outbound-network', effects: ['network', 'message'] },
+    ],
+    constraints: ['Do not include credentials or unrelated personal data.'],
+  },
+  evaluator: new OpenRouterFreeEvaluator({
+    apiKey: process.env.OPENROUTER_API_KEY!,
+    // The default is `openrouter/free`; an explicit alternative must end in `:free`.
+    model: process.env.OPENROUTER_MODEL ?? 'openrouter/free',
+  }),
 });
 
-// 3. Score agent actions in real-time
-const result = await anchor.score(agentAction, contract.id);
+const action: AgentAction = {
+  type: 'file_write',
+  effect: 'write',
+  target: './reports/summary.md',
+  summary: 'Write the approved summary without source credentials.',
+};
 
-if (!result.allow) {
-  console.log(`Action blocked: ${result.intervention.message}`);
-}
+await guard.assertAllowed(action); // throws AnchorBlockedActionError before the tool runs
+await writeReport();
 ```
 
-}
+`summary` should be a short, pre-redacted description. Anchor also redacts common credential patterns before sending summaries to an evaluator or writing audit events. The default 1,000-character cap prevents accidentally sending a document body; only raise `maxSummaryChars` after reviewing the additional data exposure. Set the same value on `AnchorGuard` and a custom `OpenAICompatibleEvaluator` so their event and prompt views match.
+
+## Enforcement behavior
+
+- Deny rules always win.
+- If `allow` rules are present, every action must match one before semantic evaluation.
+- Semantic checks go directly to `https://openrouter.ai/api/v1` using `openrouter/free` or a specific `:free` model.
+- Invalid model output, provider outages, missing credentials, and timeouts block `write`, `execute`, `network`, and `message` actions.
+- A `read` action may continue during an evaluator outage only when an explicit allow rule matched.
+- Suggested alternatives are informational; Anchor never rewrites or executes actions automatically.
+
+The bundled evaluator requires an OpenRouter free model that supports Chat Completions JSON-object responses. `openrouter/free` selects an available compatible free model. For a custom evaluator, implement the small `SemanticEvaluator` interface; enforcement behavior remains the same.
+
+## LangChain
+
+Use `guardedTool` instead of a callback. It checks the exact input before the original tool's `invoke()` executes.
+
+```ts
+import { guardedTool, assertAllToolsGuarded } from '@anchor-engine/sdk/adapters/langchain';
+
+const protectedWriteTool = guardedTool(writeTool, {
+  guard,
+  toAction: (input) => ({
+    type: 'file_write',
+    effect: 'write',
+    target: input.path,
+    summary: 'Write a report file.',
+  }),
+});
+
+assertAllToolsGuarded([protectedWriteTool]);
 ```
 
----
+The mapper is required because only the host knows whether a tool invocation reads, writes, sends data, or executes a command.
 
-## Why Anchor?
+## Policy drafting
 
-Current LLM evaluation frameworks (like HHEM or IFEval) are generally applied *post-hoc*, assessing a system's quality long after a session has ended. 
+`OpenRouterFreeEvaluator` can draft a policy, but drafts cannot become active by accident:
 
-**Anchor** brings evaluation into the *execution loop*. We call this **Intent Preservation**. By scoring agent actions in real-time, Anchor actively prevents divergence (drift) from the user's original objective safely and transparently.
+```ts
+import { acceptPolicy, compilePolicy } from '@anchor-engine/sdk';
 
----
+const draft = await compilePolicy(
+  { goal: 'Summarize internal reports.', constraints: ['Never send data externally.'] },
+  evaluator,
+);
 
-## Features
+// Present draft.proposedPolicy for human review and edits first.
+const reviewedPolicy = acceptPolicy(draft);
+const guard = new AnchorGuard({ policy: reviewedPolicy, evaluator });
+```
 
-- **Real-time Drift Monitoring**: Catch hallucinations the moment they occur.
-- **Auto-Correction (Critique Loop)**: Automatically rewrites drifted actions to stay within contract scope.
-- **Framework Native**: First-class support for LangChain, Claude Code, and more.
-- **Zero Latency Overhead**: Asynchronous monitoring keeps your agents fast.
+## Local audit events
 
-## Adapters
+Use a callback or the optional JSONL sink. Events include a redacted action summary, decision, reason, and duration; no provider secrets or caller metadata are emitted.
 
-### LangChain
-```typescript
-import { LangChainAnchorCallback } from '@anchor-engine/sdk/adapters/langchain';
+```ts
+import { JsonlEventSink } from '@anchor-engine/sdk';
 
-const executor = await initializeAgentExecutorWithOptions(tools, model, {
-  callbacks: [new LangChainAnchorCallback({ anchor, contractId: contract.id })],
+const guard = new AnchorGuard({
+  policy,
+  evaluator,
+  eventSinks: [new JsonlEventSink('./anchor-audit.jsonl')],
 });
 ```
 
-### Claude Code / Generic Interception
-Use the `watch()` proxy to automatically wrap any agent object:
-```typescript
-const guardedAgent = anchor.watch(myAgent, contract.id);
+Read [THREAT_MODEL.md](./THREAT_MODEL.md) before deploying Anchor around real tools.
 
-// Automatically scores every .act(), .run(), or .execute() call
-await guardedAgent.act({ type: 'file_write', target: '/src/main.ts', ... });
+For the full product, architecture, API, research, benchmark, and presentation documentation, read [PROJECT_DOCUMENTATION.md](./PROJECT_DOCUMENTATION.md).
+
+## Verification
+
+```bash
+npm run check       # build + deterministic unit and integration tests
+npm pack            # package validation
+npm run test:live   # optional OpenRouter smoke test; requires OPENROUTER_API_KEY
 ```
 
-## Examples
-
-We provide robust examples containing copy-pasteable scripts for integrating Anchor into your existing workflows:
-- [Basic Usage (3 Lines of Code)](./examples/basic_usage.ts)
-- [LangChain Integration](./examples/langchain_callback.ts)
-- [NeMo Guardrails Integration](./examples/nemo_integration.py)
-
----
-
-## Troubleshooting & FAQ
-
-**Q: I get `Missing ANCHOR_API_KEY` when initializing the SDK. What do I do?**
-A: Anchor requires a valid API key to communicate with the scoring engine. Sign up for free at [anchor-app-one.vercel.app](https://anchor-app-one.vercel.app), generate a key in Settings, and inject it securely via your environment variables: `export ANCHOR_API_KEY=your_key`.
-
-**Q: Does Anchor require me to run a local backend or database?**
-A: No! The open-source SDK communicates completely with our hosted cloud engine. There is zero local infrastructure required.
-
-**Q: Why was my action flagged with `Drift detected`?**
-A: Anchor acts strictly based on the `IntentContract` you defined. If the agent's action deviates from the original instruction or violates constraints, it is flagged. You can view detailed scoring telemetry for every action in your [Anchor Dashboard](https://anchor-app-one.vercel.app/app).
-
----
-
-## Benchmarks & Research
-
-Anchor is based on research into real-time intent enforcement. Our latest benchmark on the **CNN/DailyMail** corpus with `gemma4:31b-cloud` shows a **9.2% net increase** in high-fidelity grounding.
-
-Read the full technical report: [TECHNICAL_REPORT.md](./TECHNICAL_REPORT.md)
-
-## Citation
-
-If you use Anchor in your research or project, please cite:
-
-```bibtex
-@techreport{rahman2026anchor,
-  title={Anchor: Real-Time Intent Preservation in LLM Agents},
-  author={Rahman, Hasin},
-  year={2026},
-  url={https://github.com/anchor-engine/anchor-sdk}
-}
-```
-
----
-
-## License
-
-MIT © [anchor-engine](https://github.com/anchor-engine)
+The live smoke test is never part of CI and never supplies credentials itself. The v1 guard makes no embedding requests; if a future integration needs embeddings, use `OpenRouterFreeEmbeddings` with an explicitly selected `:free` embedding model.

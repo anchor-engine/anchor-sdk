@@ -1,7 +1,7 @@
 {
   "name": "@anchor-engine/sdk",
-  "version": "0.1.4",
-  "description": "anchor-engine SDK - Intent preservation layer for LLM agents",
+  "version": "1.0.0",
+  "description": "Local-first policy enforcement for instrumented LLM agent actions",
   "main": "./dist/cjs/index.js",
   "module": "./dist/esm/index.js",
   "types": "./dist/index.d.ts",
@@ -10,30 +10,42 @@
       "import": "./dist/esm/index.js",
       "require": "./dist/cjs/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./adapters/langchain": {
+      "import": "./dist/esm/adapters/langchain.js",
+      "require": "./dist/cjs/adapters/langchain.js",
+      "types": "./dist/adapters/langchain.d.ts"
     }
   },
   "files": [
     "dist",
-    "examples"
+    "examples/basic_usage.ts",
+    "examples/langchain_tool.ts",
+    "THREAT_MODEL.md"
   ],
   "engines": {
     "node": ">=18"
   },
   "scripts": {
     "build": "npm run build:esm && npm run build:cjs && npm run build:types",
-    "build:esm": "tsc -p tsconfig.esm.json",
+    "build:esm": "tsc -p tsconfig.esm.json && node scripts/mark-esm.cjs",
     "build:cjs": "tsc -p tsconfig.cjs.json",
     "build:types": "tsc -p tsconfig.types.json",
-    "prepublishOnly": "npm run build"
+    "test": "npm run build && node --test test/anchor.test.js",
+    "check": "npm run test",
+    "test:live": "npm run build && node test/live-smoke.js",
+    "verify:package": "npm run build && node scripts/verify-package.js",
+    "prepublishOnly": "npm run check"
   },
   "keywords": [
     "anchor",
     "ai",
     "llm",
     "agents",
-    "halucination",
+    "guardrails",
     "monitoring",
-    "safety"
+    "safety",
+    "byok"
   ],
   "author": "anchor-engine",
   "license": "MIT",

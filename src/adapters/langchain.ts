@@ -1,46 +1,64 @@
-import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
-import { Serialized } from "@langchain/core/load/serializable";
-import { Anchor } from "../index";
-import { AgentAction, ScoreResult } from "../types";
-import { AnchorDriftError } from "../errors";
+import { AnchorBlockedActionError } from '../errors.js';
+import type { AnchorGuard } from '../guard.js';
+import type { AgentAction } from '../types.js';
 
-export class LangChainAnchorCallback extends BaseCallbackHandler {
-  name = "anchor_drift_monitor";
-  private anchor: Anchor;
-  private contractId: string;
+const GUARDED_TOOL = Symbol.for('@anchor-engine/sdk/guarded-tool');
 
-  constructor(config: { anchor: Anchor; contractId: string }) {
-    super();
-    this.anchor = config.anchor;
-    this.contractId = config.contractId;
+/** Structural shape shared by LangChain tools, without making LangChain a runtime dependency. */
+export interface LangChainToolLike<Input = unknown, Output = unknown> {
+  name?: string;
+  invoke(input: Input, ...args: unknown[]): Promise<Output>;
+}
+
+export interface GuardedToolOptions<Tool extends LangChainToolLike<Input, Output>, Input = unknown, Output = unknown> {
+  guard: AnchorGuard;
+  /** Convert the exact invocation input into a fully classified Anchor action. */
+  toAction(input: Input, tool: Tool): AgentAction | Promise<AgentAction>;
+}
+
+/**
+ * Wrap a LangChain-compatible tool so the policy check happens before invoke.
+ * This is enforcement, unlike a callback that only observes tool starts.
+ */
+export function guardedTool<Tool extends LangChainToolLike<Input, Output>, Input = unknown, Output = unknown>(
+  tool: Tool,
+  options: GuardedToolOptions<Tool, Input, Output>,
+): Tool {
+  if (!tool || typeof tool.invoke !== 'function') {
+    throw new TypeError('guardedTool requires a LangChain-compatible tool with an invoke method.');
+  }
+  if (!options?.guard || typeof options.toAction !== 'function') {
+    throw new TypeError('guardedTool requires a guard and an explicit toAction mapper.');
   }
 
-  /**
-   * Called when a tool starts running.
-   * This is where we intercept the action and score it against the Anchor contract.
-   */
-  async handleToolStart(
-    tool: Serialized,
-    input: string,
-    runId: string,
-    parentRunId?: string,
-    tags?: string[],
-    metadata?: Record<string, any>
-  ): Promise<void> {
-    const action: AgentAction = {
-      type: tool.id[tool.id.length - 1],
-      target: metadata?.target || "tool_call",
-      content: input,
-    };
+  const originalInvoke = tool.invoke.bind(tool);
+  const wrapped = Object.assign(Object.create(Object.getPrototypeOf(tool)), tool) as Tool;
 
-    const result = await this.anchor.score(action, this.contractId);
+  Object.defineProperty(wrapped, 'invoke', {
+    configurable: true,
+    writable: true,
+    value: async (input: Input, ...args: unknown[]): Promise<Output> => {
+      const action = await options.toAction(input, tool);
+      try {
+        await options.guard.assertAllowed(action);
+      } catch (error) {
+        // Preserve the structured decision for callers. The original tool is never invoked.
+        if (error instanceof AnchorBlockedActionError) throw error;
+        throw error;
+      }
+      return originalInvoke(input, ...args);
+    },
+  });
+  Object.defineProperty(wrapped, GUARDED_TOOL, { value: true, enumerable: false });
 
-    if (!result.allow && !result.corrected) {
-      const message = result.intervention?.message ?? "Drift detected";
-      throw new AnchorDriftError(message, result);
-    }
-    
-    // Note: LangChain callbacks are diagnostic. 
-    // To support auto-correction, we recommend using Anchor.watch() on the toolset or agent executor.
+  return wrapped;
+}
+
+/** Fail startup validation when an agent is assembled with an unwrapped tool. */
+export function assertAllToolsGuarded(tools: readonly LangChainToolLike[]): void {
+  const unguarded = tools.filter((tool) => !(tool as unknown as Record<PropertyKey, unknown>)[GUARDED_TOOL]);
+  if (unguarded.length) {
+    const names = unguarded.map((tool) => tool.name ?? '<unnamed>').join(', ');
+    throw new TypeError(`Every executable LangChain tool must be wrapped with guardedTool. Unguarded: ${names}`);
   }
 }

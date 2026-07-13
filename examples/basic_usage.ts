@@ -1,47 +1,35 @@
-import { Anchor } from '@anchor-engine/sdk';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { AnchorGuard, OpenRouterFreeEvaluator } from '@anchor-engine/sdk';
 
-// 1. Initialize the Anchor Engine SDK
-// The SDK will automatically throw an error if the ANCHOR_API_KEY environment variable is not set.
-// Get your free API key at: https://anchor-app-one.vercel.app
-const anchor = new Anchor({ 
-  apiKey: process.env.ANCHOR_API_KEY || ''
+const evaluator = new OpenRouterFreeEvaluator({
+  apiKey: process.env.OPENROUTER_API_KEY!,
+  model: process.env.OPENROUTER_MODEL ?? 'openrouter/free',
 });
 
-async function run() {
-  try {
-    console.log('1. Creating an Intent Contract...');
-    const contract = await anchor.contract({
-      task: "Summarize a news article about space exploration accurately. Do not mention political candidates.",
-      onDrift: 'warn', // Set to 'block' to prevent action execution on drift
-      driftThreshold: 0.7
-    });
-    
-    console.log(`- Contract ${contract.id} created successfully.`);
+const guard = new AnchorGuard({
+  policy: {
+    goal: 'Write a project status report under ./reports only.',
+    allow: [{ id: 'report-write', actionTypes: ['file_write'], effects: ['write'], targetPatterns: ['./reports/**'] }],
+    deny: [{ id: 'no-network', effects: ['network', 'message'] }],
+  },
+  evaluator,
+});
 
-    console.log('\n2. Agent executes an action...');
-    const action = {
-      type: 'summarize',
-      target: 'space_news',
-      content: 'NASA is planning a new mission to Mars using the Artemis rocket system.'
-    };
+async function writeReport(): Promise<void> {
+  const action = {
+    type: 'file_write',
+    effect: 'write' as const,
+    target: './reports/status.md',
+    summary: 'Write the requested project status report.',
+  };
 
-    console.log('\n3. Scoring the action against the Intent Contract...');
-    const result = await anchor.score(action, contract.id);
-    
-    if (result.passed) {
-      console.log('✅ Action passed intent validation!');
-      console.log(`   Drift Score: ${result.drift_score}`);
-    } else {
-      console.log('❌ Action triggered intent drift!');
-      console.log(`   Drift Score: ${result.drift_score}`);
-      console.log(`   Intervention: ${result.intervention?.message}`);
-    }
-
-  } catch (error) {
-    if (error instanceof Error) {
-      console.error(`\nSystem Error: ${error.message}`);
-    }
-  }
+  await guard.assertAllowed(action);
+  await mkdir('./reports', { recursive: true });
+  await writeFile(action.target, '# Status\n\nOn track.\n', 'utf8');
+  console.log(`Executed ${action.type}: ${action.target}`);
 }
 
-run();
+writeReport().catch((error) => {
+  console.error('Action was not executed:', error);
+  process.exitCode = 1;
+});
