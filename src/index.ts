@@ -4,6 +4,7 @@ export * from './policy.js';
 export * from './redaction.js';
 export * from './evaluator.js';
 export * from './guard.js';
+export * from './parse/shell.js';
 export * from './telemetry.js';
 export * from './testing.js';
 export * from './adapters/langchain.js';
