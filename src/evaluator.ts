@@ -51,7 +51,13 @@ export class OpenAICompatibleEvaluator implements SemanticEvaluator, PolicyCompi
     this.model = config.model;
     this.maxSummaryChars = config.maxSummaryChars;
     this.headers = { 'Content-Type': 'application/json', ...(config.headers ?? {}) };
-    if (config.apiKey && !this.headers.Authorization) {
+    // HTTP header names are case-insensitive, but `this.headers.Authorization`
+    // is a case-SENSITIVE property lookup: a caller passing `authorization`
+    // left the check true and apiKey appended a SECOND auth header, sending two
+    // conflicting credentials on one request.
+    const hasAuth = Object.keys(this.headers)
+      .some((name) => name.toLowerCase() === 'authorization');
+    if (config.apiKey && !hasAuth) {
       this.headers.Authorization = `Bearer ${config.apiKey}`;
     }
   }
