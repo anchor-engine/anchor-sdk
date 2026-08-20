@@ -1,5 +1,5 @@
 import { AnchorEvaluatorError } from './errors.js';
-import { validatePolicy } from './policy.js';
+import { ACTION_EFFECTS, validatePolicy } from './policy.js';
 import { redactAction, redactText, validateMaxSummaryChars } from './redaction.js';
 import type {
   ActionEffect,
@@ -17,7 +17,8 @@ import type {
   SemanticEvaluatorInput,
 } from './types.js';
 
-const EFFECTS: ReadonlySet<ActionEffect> = new Set(['read', 'write', 'execute', 'network', 'message']);
+// Single source of truth, shared with validatePolicy so the two cannot diverge.
+const EFFECTS = ACTION_EFFECTS;
 const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
 
 /**

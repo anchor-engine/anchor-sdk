@@ -1,5 +1,5 @@
 import { AnchorBlockedActionError, AnchorEvaluatorError } from './errors.js';
-import { matchPolicy, validatePolicy } from './policy.js';
+import { ACTION_EFFECTS, matchPolicy, validatePolicy } from './policy.js';
 import { redactAction, validateMaxSummaryChars } from './redaction.js';
 import type {
   ActionEffect,
@@ -10,7 +10,9 @@ import type {
   SemanticEvaluation,
 } from './types.js';
 
-const EFFECTS: ReadonlySet<ActionEffect> = new Set(['read', 'write', 'execute', 'network', 'message']);
+// Shared with validatePolicy. A third private copy lived here and could drift:
+// an effect the policy accepted could be rejected per action, or vice versa.
+const EFFECTS = ACTION_EFFECTS;
 
 /**
  * Local-first policy guard. It never contacts an Anchor-hosted service and only
@@ -22,8 +24,13 @@ export class AnchorGuard {
   constructor(config: AnchorGuardConfig) {
     validatePolicy(config.policy);
     validateMaxSummaryChars(config.maxSummaryChars);
+    // Deep-freeze a private copy. config was shallow-copied, so this.config.policy
+    // stayed the CALLER'S object: emptying policy.deny after construction silently
+    // disabled the deny rules, and blanking policy.goal left alignment judged
+    // against nothing. Validated-once + mutable-forever is not enforcement.
     this.config = {
       ...config,
+      policy: deepFreeze(structuredClone(config.policy)),
       eventSinks: [...(config.eventSinks ?? [])],
     };
   }
@@ -83,7 +90,10 @@ export class AnchorGuard {
   }
 
   private semanticDecision(semantic: SemanticEvaluation): GuardDecision {
-    if (semantic.aligned) {
+    // Strictly `true`. `if (semantic.aligned)` accepted any truthy value, so a
+    // custom evaluator returning the STRING "no" -- truthy in JavaScript --
+    // was read as permission.
+    if (semantic.aligned === true) {
       return {
         status: 'allow',
         reason: semantic.reason,
@@ -138,9 +148,21 @@ export class AnchorGuard {
     };
 
     // Logging is intentionally non-authoritative: a local sink failure cannot turn a block into an allow.
-    await Promise.allSettled((this.config.eventSinks ?? []).map((sink) => Promise.resolve(sink.record(event))));
+    // The map callback must not be allowed to throw: sink.record() runs BEFORE
+    // Promise.resolve wraps it, so a synchronous throw escaped .map(), escaped
+    // finish(), and made evaluate() throw instead of returning its decision.
+    // allSettled only ever protected against async rejections.
+    await Promise.allSettled((this.config.eventSinks ?? []).map(async (sink) => sink.record(event)));
     return decision;
   }
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const nested of Object.values(value as Record<string, unknown>)) deepFreeze(nested);
+  }
+  return value;
 }
 
 function validateAction(action: AgentAction): string | undefined {

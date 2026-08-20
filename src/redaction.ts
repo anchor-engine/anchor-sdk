@@ -34,7 +34,10 @@ export function redactAction(
   return {
     type: action.type,
     effect: action.effect,
-    target: redactText(action.target),
+    // Was redactText(action.target) -- the DEFAULT limit, ignoring the caller's.
+    // Targets are URLs and paths, which routinely carry tokens in query strings,
+    // so the configured cap has to apply here as well.
+    target: redactText(action.target, maxSummaryChars),
     summary: redactText(action.summary, maxSummaryChars),
   };
 }
