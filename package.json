@@ -23,7 +23,8 @@
     "examples/langchain_tool.ts",
     "THREAT_MODEL.md",
     "BENCHMARK.md",
-    "RESEARCH.md"
+    "RESEARCH.md",
+    "SECURITY.md"
   ],
   "engines": {
     "node": ">=18"

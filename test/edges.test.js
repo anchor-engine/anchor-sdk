@@ -168,3 +168,31 @@ test('an unclosed or empty bracket stays literal', () => {
   assert.ok(globToRegExp('file[.txt').test('file[.txt'));
   assert.ok(globToRegExp('file[].txt').test('file[].txt'));
 });
+
+// --- empty rule fields were a fail-open ---
+
+test('an empty rule field is rejected instead of matching everything', () => {
+  // `ruleMatches` guards on length, so `{ effects: [] }` skipped the check and
+  // the rule matched every action. In an allow rule that permitted everything.
+  for (const field of ['actionTypes', 'effects', 'targetPatterns']) {
+    for (const section of ['allow', 'deny']) {
+      assert.throws(
+        () => validatePolicy({ goal: 'g', [section]: [{ id: 'r', [field]: [] }] }),
+        (error) => error instanceof TypeError && error.message.includes(`empty ${field} array`),
+        `${section} rule with empty ${field}`,
+      );
+    }
+  }
+});
+
+test('an empty field inside a limit match is rejected too', () => {
+  assert.throws(
+    () => validatePolicy({ goal: 'g', limits: [{ id: 'l', match: { effects: [] }, maxCount: 1 }] }),
+    (error) => error instanceof TypeError && error.message.includes('empty effects array'),
+  );
+});
+
+test('an omitted field still matches everything', () => {
+  validatePolicy({ goal: 'g', allow: [{ id: 'any' }] });
+  assert.equal(ruleMatches({ id: 'any' }, act({ type: 'whatever', effect: 'network' })), true);
+});

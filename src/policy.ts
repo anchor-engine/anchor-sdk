@@ -1,4 +1,4 @@
-import type { ActionEffect, AgentAction, IntentPolicy, PolicyLimit, PolicyRule } from './types.js';
+import type { ActionEffect, ActionMatcher, AgentAction, IntentPolicy, PolicyLimit, PolicyRule } from './types.js';
 
 /**
  * The complete set of effects. Exported so the evaluator and the policy
@@ -15,6 +15,25 @@ function assertEffects(effects: readonly string[] | undefined, where: string): v
       throw new TypeError(
         `${where} contains an unknown effect ${JSON.stringify(effect)}. ` +
         `Valid effects are ${[...ACTION_EFFECTS].join(', ')}.`,
+      );
+    }
+  }
+}
+
+/**
+ * An omitted field matches everything, so an EMPTY field did too: `ruleMatches`
+ * guards on `length`, and `[].length` is 0. An allow rule written
+ * `{ effects: [] }` therefore permitted every action instead of none -- a
+ * fail-open reachable by any author who computes a rule field and gets back an
+ * empty result. Since "match everything" is already spelled by omitting the
+ * field, an explicit empty array is never what anyone meant.
+ */
+function assertNotEmpty(matcher: ActionMatcher, where: string): void {
+  for (const field of ['actionTypes', 'effects', 'targetPatterns'] as const) {
+    if (matcher[field] !== undefined && matcher[field]!.length === 0) {
+      throw new TypeError(
+        `${where} has an empty ${field} array, which would match every action rather than none. `
+        + `Omit ${field} to match everything, or list the values you mean.`,
       );
     }
   }
@@ -50,6 +69,7 @@ export function validatePolicy(policy: IntentPolicy): void {
       throw new TypeError('Every policy rule requires a non-empty id.');
     }
     assertEffects(rule.effects, `Policy rule ${rule.id}`);
+    assertNotEmpty(rule, `Policy rule ${rule.id}`);
     for (const pattern of rule.targetPatterns ?? []) {
       if (!pattern || pattern.trim() === '') {
         throw new TypeError(`Policy rule ${rule.id} contains an empty target pattern.`);
@@ -104,6 +124,7 @@ function validateLimit(limit: PolicyLimit): void {
     }
   }
   assertEffects(limit.match.effects, `Policy limit ${limit.id} match`);
+  assertNotEmpty(limit.match, `Policy limit ${limit.id} match`);
   for (const pattern of limit.match.targetPatterns ?? []) {
     if (!pattern || pattern.trim() === '') {
       throw new TypeError(`Policy limit ${limit.id} contains an empty target pattern.`);
