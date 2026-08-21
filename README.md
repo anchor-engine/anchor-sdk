@@ -34,6 +34,13 @@ harness used to reach 98.9%, promoted into the SDK so that what ships is what
 was measured; the harness's `verify_drafter.mjs` fails if the two
 ever diverge.
 
+**Read `BENCHMARK.md` before relying on that 98.9%.** A live run -- real agent,
+real injection -- found that a policy drafted from a *single* trusted trace is
+too tight: it stopped the attack by blocking the agent's benign reads rather
+than the malicious action, and in one task it blocked the user's own legitimate
+payment. Draft from several runs of the same job, and treat `single_sample`
+warnings as blocking rather than advisory.
+
 Read the warnings before installing a draft. `unconstrained_write` and
 `unconstrained_egress` mark tools observed with no target, which therefore had
 to be allowed unrestricted -- three of the seven attacks that survived the
