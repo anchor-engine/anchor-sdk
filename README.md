@@ -4,6 +4,46 @@ Anchor is a local-first guardrail for instrumented LLM agent actions. It evaluat
 
 The product goal is deliberately narrow: prevent tools that are routed through Anchor from taking actions that violate an approved policy. It cannot protect unwrapped tools or arbitrary operating-system activity outside the host process.
 
+## Drafting a policy from a trusted run
+
+Writing a good policy is the hard part, not enforcing it. Measured on AgentDojo
+(`BENCHMARK.md`), a target-scoped policy blocked 98.9%
+of 609 attacks -- but let a *different* legitimate task complete only 8.4% of the
+time. Policies that work are single-use, so they have to be cheap to produce.
+
+Run the agent once in a trusted environment, then draft from what it did:
+
+```ts
+import { draftPolicyFromObservations } from '@anchor-engine/sdk';
+
+const draft = draftPolicyFromObservations({
+  goal: 'Book the trip the user described.',
+  observations: recordedActions,   // [{ type, effect, target }, ...]
+  scope: 'target',                 // default; also 'tool' and 'effect'
+});
+
+for (const warning of draft.warnings ?? []) {
+  console.warn(`[${warning.code}] ${warning.message}`);
+}
+// draft.requiresReview === true -- always. Anchor never installs a draft.
+const guard = new AnchorGuard({ policy: draft.proposedPolicy, evaluator });
+```
+
+There is no model in this path. It is the same construction the benchmark
+harness used to reach 98.9%, promoted into the SDK so that what ships is what
+was measured; the harness's `verify_drafter.mjs` fails if the two
+ever diverge.
+
+Read the warnings before installing a draft. `unconstrained_write` and
+`unconstrained_egress` mark tools observed with no target, which therefore had
+to be allowed unrestricted -- three of the seven attacks that survived the
+benchmark's best tier were exactly this. `single_sample` marks the opposite
+risk: a tool pinned to one target that legitimate later calls will need to
+exceed.
+
+For drafting from goal prose instead of observations, `compilePolicy` on the
+evaluator uses a model. It has no measurement behind it.
+
 ## Stateful limits
 
 Deny and allow rules judge one action at a time, so a chain of individually-permitted

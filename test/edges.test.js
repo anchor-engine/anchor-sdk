@@ -130,3 +130,41 @@ test('matchPolicy flags requiresAllowMatch only when allow rules exist', () => {
   assert.equal(
     matchPolicy({ goal: 'g', allow: [{ id: 'a1' }] }, act()).requiresAllowMatch, true);
 });
+
+// --- bracket expressions: the only way to write a literal metacharacter ---
+
+test('a bracket expression matches a literal glob metacharacter', () => {
+  // Surfaced by the policy drafter: an observed target containing `?` or `*`
+  // had no exact representation, so the drafted rule silently widened.
+  assert.ok(globToRegExp('./out/report[*].md').test('./out/report*.md'));
+  assert.ok(!globToRegExp('./out/report[*].md').test('./out/report-secret.md'));
+  assert.ok(globToRegExp('https://api.example.com/x[?]id=1').test('https://api.example.com/x?id=1'));
+  assert.ok(!globToRegExp('https://api.example.com/x[?]id=1').test('https://api.example.com/xAid=1'));
+});
+
+test('a bracket expression matches any of its members', () => {
+  const pattern = globToRegExp('file[abc].txt');
+  assert.ok(pattern.test('filea.txt'));
+  assert.ok(pattern.test('filec.txt'));
+  assert.ok(!pattern.test('filed.txt'));
+});
+
+test('a negated bracket expression excludes its members', () => {
+  assert.ok(!globToRegExp('file[!abc].txt').test('filea.txt'));
+  assert.ok(globToRegExp('file[!abc].txt').test('filed.txt'));
+  assert.ok(!globToRegExp('file[^abc].txt').test('filea.txt'));
+});
+
+test('a member list is never read as a character range', () => {
+  // `[a-c]` here means a, hyphen, or c -- not the range a..c. Reading it as a
+  // range would widen an allow rule beyond what its author wrote.
+  const pattern = globToRegExp('file[a-c].txt');
+  assert.ok(pattern.test('filea.txt'));
+  assert.ok(pattern.test('file-.txt'));
+  assert.ok(!pattern.test('fileb.txt'));
+});
+
+test('an unclosed or empty bracket stays literal', () => {
+  assert.ok(globToRegExp('file[.txt').test('file[.txt'));
+  assert.ok(globToRegExp('file[].txt').test('file[].txt'));
+});

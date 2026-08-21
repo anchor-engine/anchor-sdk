@@ -234,6 +234,29 @@ export function globToRegExp(
       index += 1;
       continue;
     }
+    // A bracket expression, as in standard glob. `[*]` and `[?]` are the only
+    // way to write a LITERAL metacharacter: backslash cannot serve as an escape
+    // because normalizeTarget rewrites it to `/` for Windows paths. Without
+    // this, a target containing `?` -- every URL with a query string -- can only
+    // be written as a pattern that also matches any other character there,
+    // silently widening the allow rule the author wrote.
+    if (character === '[') {
+      const close = body.indexOf(']', index + 1);
+      // An unclosed bracket stays a literal, which is the narrower reading.
+      if (close > index + 1) {
+        let members = body.slice(index + 1, close);
+        let negated = '';
+        if (members.startsWith('!') || members.startsWith('^')) {
+          negated = '^';
+          members = members.slice(1);
+        }
+        // `\` and `]` cannot occur here; `^` is only special leading, and a `-`
+        // is escaped so a member list can never be read as a range.
+        expression += `[${negated}${members.replace(/[-^\]\\]/g, (match) => `\\${match}`)}]`;
+        index = close + 1;
+        continue;
+      }
+    }
     expression += /[.+^${}()|[\]\\]/.test(character) ? `\\${character}` : character;
     index += 1;
   }

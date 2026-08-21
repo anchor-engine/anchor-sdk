@@ -99,9 +99,44 @@ export interface SemanticEvaluator {
   evaluate(input: SemanticEvaluatorInput): Promise<SemanticEvaluation>;
 }
 
+/** How tightly a drafted policy scopes what it observed. */
+export type DraftScope = 'effect' | 'tool' | 'target';
+
+export interface DraftWarning {
+  /**
+   * `no_observations`      -- nothing was recorded, so the draft allows nothing
+   * `weak_scope`           -- effect scope permits every tool sharing an effect
+   * `unconstrained_write`  -- a write/execute tool observed with no target, so
+   *                           allowed unrestricted
+   * `unconstrained_egress` -- the same, for a tool that can send data out
+   *
+   * Read-only tools are not warned about: they were 192 of 197 such warnings on
+   * AgentDojo, and drowning the actionable few trains reviewers to ignore all.
+   * `single_sample`        -- pinned to one target; later legitimate calls break
+   */
+  code: 'no_observations' | 'weak_scope' | 'unconstrained_write'
+      | 'unconstrained_egress' | 'single_sample';
+  /** The action type the warning is about, when it concerns one. */
+  actionType?: string;
+  message: string;
+}
+
+export interface ObservationDraftInput {
+  /** The human-approved objective the drafted policy is for. */
+  goal: string;
+  /** Actions recorded during a trusted run of the task. */
+  observations: readonly AgentAction[];
+  /** Defaults to `target`, the scope measured at 98.9% on AgentDojo. */
+  scope?: DraftScope;
+  version?: string;
+  constraints?: string[];
+}
+
 export interface PolicyDraft {
   proposedPolicy: IntentPolicy;
   requiresReview: true;
+  /** Where the draft is weak. Read these before installing it. */
+  warnings?: readonly DraftWarning[];
 }
 
 export interface PolicyCompiler {
