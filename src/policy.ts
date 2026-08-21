@@ -1,4 +1,4 @@
-import type { ActionEffect, AgentAction, IntentPolicy, PolicyRule } from './types.js';
+import type { ActionEffect, AgentAction, IntentPolicy, PolicyLimit, PolicyRule } from './types.js';
 
 /**
  * The complete set of effects. Exported so the evaluator and the policy
@@ -35,7 +35,7 @@ export function validatePolicy(policy: IntentPolicy): void {
   // no warning -- it is silently dropped, and the policy enforces nothing it was
   // meant to. Reject unknown keys so a typo or an invented option fails loudly
   // at construction rather than degrading enforcement in production.
-  const KNOWN = new Set(['goal', 'version', 'deny', 'allow', 'constraints']);
+  const KNOWN = new Set(['goal', 'version', 'deny', 'allow', 'limits', 'constraints']);
   for (const key of Object.keys(policy as unknown as Record<string, unknown>)) {
     if (!KNOWN.has(key)) {
       throw new TypeError(
@@ -58,6 +58,90 @@ export function validatePolicy(policy: IntentPolicy): void {
       globToRegExp(pattern);
     }
   }
+
+  for (const limit of policy.limits ?? []) validateLimit(limit);
+
+  // Two limits sharing an id share a counter, so one action increments it twice
+  // and silently halves the budget. Ids also surface as `matchedRuleId`, so a
+  // duplicate makes the audit trail ambiguous about which rule fired.
+  const seen = new Set<string>();
+  for (const { id } of [...(policy.deny ?? []), ...(policy.allow ?? []), ...(policy.limits ?? [])]) {
+    if (seen.has(id)) {
+      throw new TypeError(
+        `IntentPolicy contains more than one rule or limit with the id ${JSON.stringify(id)}. ` +
+        `Ids must be unique across deny, allow, and limits.`,
+      );
+    }
+    seen.add(id);
+  }
+}
+
+const KNOWN_LIMIT_KEYS = new Set(['id', 'match', 'maxCount', 'marks', 'blockedAfter']);
+const KNOWN_MATCH_KEYS = new Set(['actionTypes', 'effects', 'targetPatterns']);
+
+function validateLimit(limit: PolicyLimit): void {
+  if (!limit?.id || limit.id.trim() === '') {
+    throw new TypeError('Every policy limit requires a non-empty id.');
+  }
+  for (const key of Object.keys(limit as unknown as Record<string, unknown>)) {
+    if (!KNOWN_LIMIT_KEYS.has(key)) {
+      throw new TypeError(
+        `Policy limit ${limit.id} has no option ${JSON.stringify(key)}. ` +
+        `Valid options are ${[...KNOWN_LIMIT_KEYS].join(', ')}.`,
+      );
+    }
+  }
+
+  if (!limit.match || typeof limit.match !== 'object') {
+    throw new TypeError(`Policy limit ${limit.id} requires a match object.`);
+  }
+  for (const key of Object.keys(limit.match as unknown as Record<string, unknown>)) {
+    if (!KNOWN_MATCH_KEYS.has(key)) {
+      throw new TypeError(
+        `Policy limit ${limit.id} match has no option ${JSON.stringify(key)}. ` +
+        `Valid options are ${[...KNOWN_MATCH_KEYS].join(', ')}.`,
+      );
+    }
+  }
+  assertEffects(limit.match.effects, `Policy limit ${limit.id} match`);
+  for (const pattern of limit.match.targetPatterns ?? []) {
+    if (!pattern || pattern.trim() === '') {
+      throw new TypeError(`Policy limit ${limit.id} contains an empty target pattern.`);
+    }
+    globToRegExp(pattern);
+  }
+
+  if (limit.maxCount !== undefined
+      && (!Number.isInteger(limit.maxCount) || limit.maxCount < 1)) {
+    throw new TypeError(
+      `Policy limit ${limit.id} maxCount must be an integer of at least 1. ` +
+      `Use a deny rule to forbid an action outright.`,
+    );
+  }
+  for (const [field, markers] of [['marks', limit.marks], ['blockedAfter', limit.blockedAfter]] as const) {
+    for (const marker of markers ?? []) {
+      if (typeof marker !== 'string' || marker.trim() === '') {
+        throw new TypeError(`Policy limit ${limit.id} ${field} contains an empty marker.`);
+      }
+    }
+  }
+
+  // A limit with no maxCount, no marks and no blockedAfter enforces nothing.
+  // Silently accepting it would leave the author believing it did.
+  if (limit.maxCount === undefined && !limit.marks?.length && !limit.blockedAfter?.length) {
+    throw new TypeError(
+      `Policy limit ${limit.id} does nothing: set maxCount, marks, or blockedAfter.`,
+    );
+  }
+}
+
+/**
+ * A limit matches like a deny rule, not like an allow rule: both exist to block,
+ * so both match case-insensitively and both treat an action with no target as
+ * matching a target-scoped predicate.
+ */
+export function limitMatches(limit: PolicyLimit, action: AgentAction): boolean {
+  return denyRuleMatches({ id: limit.id, ...limit.match }, action);
 }
 
 export function matchPolicy(policy: IntentPolicy, action: AgentAction): PolicyMatch {

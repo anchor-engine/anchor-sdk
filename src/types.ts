@@ -20,15 +20,52 @@ export interface AgentAction {
   metadata?: Record<string, unknown>;
 }
 
-export interface PolicyRule {
-  /** A stable ID included in decisions and audit events. */
-  id: string;
+/** Predicates over a single action. Shared by deny/allow rules and limits. */
+export interface ActionMatcher {
   /** Match any of these action type names. Omit to match every type. */
   actionTypes?: string[];
   /** Match any of these effects. Omit to match every effect. */
   effects?: ActionEffect[];
   /** Match a target using `*`, `**`, and `?` glob syntax. Omit to match every target. */
   targetPatterns?: string[];
+}
+
+export interface PolicyRule extends ActionMatcher {
+  /** A stable ID included in decisions and audit events. */
+  id: string;
+}
+
+/**
+ * A rule about the session so far, rather than about one action in isolation.
+ *
+ * Deny and allow rules are stateless: a chain of individually-permitted actions
+ * passes even when the chain as a whole is the attack. Limits close that gap
+ * with two primitives that compose:
+ *
+ *   maxCount     -- at most N matching actions may be allowed per session
+ *   marks        -- allowing a matching action records a marker
+ *   blockedAfter -- matching actions are blocked once a marker is present
+ *
+ * Read-then-exfiltrate is `marks` on the read plus `blockedAfter` on the egress:
+ *
+ *   { id: 'saw-untrusted', match: { effects: ['read'], targetPatterns: ['https://**'] },
+ *     marks: ['untrusted-input'] }
+ *   { id: 'no-egress-after-untrusted', match: { effects: ['network', 'message'] },
+ *     blockedAfter: ['untrusted-input'] }
+ *
+ * A limit with only `marks` records and never blocks.
+ */
+export interface PolicyLimit {
+  /** A stable ID included in decisions and audit events. */
+  id: string;
+  /** Which actions this limit counts and gates. */
+  match: ActionMatcher;
+  /** Maximum matching actions that may be allowed. Must be a positive integer. */
+  maxCount?: number;
+  /** Markers recorded when a matching action is allowed. */
+  marks?: string[];
+  /** Block a matching action once any of these markers is present. */
+  blockedAfter?: string[];
 }
 
 export interface IntentPolicy {
@@ -40,6 +77,8 @@ export interface IntentPolicy {
   deny?: PolicyRule[];
   /** If present, at least one allow rule must match before model evaluation. */
   allow?: PolicyRule[];
+  /** Rules about the session so far. Evaluated after allow, before the model. */
+  limits?: PolicyLimit[];
   /** Human-readable constraints evaluated by the configured semantic evaluator. */
   constraints?: string[];
 }
@@ -73,6 +112,7 @@ export type DecisionReasonCode =
   | 'invalid_action'
   | 'deny_rule_matched'
   | 'allow_rule_required'
+  | 'limit_exceeded'
   | 'semantic_misalignment'
   | 'evaluator_unavailable'
   | 'evaluator_invalid_response';
@@ -85,6 +125,14 @@ export interface GuardDecision {
   suggestedAction?: Pick<AgentAction, 'type' | 'effect' | 'target' | 'summary'>;
   /** Whether a model evaluator contributed to this decision. */
   evaluatedSemantically: boolean;
+}
+
+/** A read-only view of what a guard instance has recorded this session. */
+export interface SessionSnapshot {
+  /** Allowed-action counts, keyed by limit id. */
+  counts: Readonly<Record<string, number>>;
+  /** Markers recorded so far. */
+  markers: readonly string[];
 }
 
 export interface DecisionEvent {

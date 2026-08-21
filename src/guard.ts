@@ -1,6 +1,7 @@
 import { AnchorBlockedActionError, AnchorEvaluatorError } from './errors.js';
 import { ACTION_EFFECTS, matchPolicy, validatePolicy } from './policy.js';
 import { redactAction, validateMaxSummaryChars } from './redaction.js';
+import { SessionState } from './state.js';
 import type {
   ActionEffect,
   AgentAction,
@@ -8,6 +9,7 @@ import type {
   DecisionEvent,
   GuardDecision,
   SemanticEvaluation,
+  SessionSnapshot,
 } from './types.js';
 
 // Shared with validatePolicy. A third private copy lived here and could drift:
@@ -20,6 +22,12 @@ const EFFECTS = ACTION_EFFECTS;
  */
 export class AnchorGuard {
   private readonly config: AnchorGuardConfig;
+  /**
+   * Session counters and markers for `policy.limits`. A guard instance is the
+   * session boundary: reuse one guard for an agent run and call `resetSession`
+   * between runs. A fresh guard per action disables every limit.
+   */
+  private readonly state: SessionState;
 
   constructor(config: AnchorGuardConfig) {
     validatePolicy(config.policy);
@@ -33,6 +41,25 @@ export class AnchorGuard {
       policy: deepFreeze(structuredClone(config.policy)),
       eventSinks: [...(config.eventSinks ?? [])],
     };
+    this.state = new SessionState(this.config.policy.limits ?? []);
+  }
+
+  /** What the limits have recorded so far. Frozen; safe to log. */
+  session(): SessionSnapshot {
+    return this.state.snapshot();
+  }
+
+  /** Clear counters and markers. Call between agent runs on a reused guard. */
+  resetSession(): void {
+    this.state.reset();
+  }
+
+  /**
+   * Record a marker the guard cannot observe for itself, for example that the
+   * host injected untrusted retrieved content into the model context.
+   */
+  markSession(marker: string): void {
+    this.state.mark(marker);
   }
 
   async evaluate(action: AgentAction): Promise<GuardDecision> {
@@ -67,19 +94,47 @@ export class AnchorGuard {
       }, startedAt);
     }
 
+    // Stateful limits are the last deterministic gate, so a limit can never
+    // widen what the deny and allow rules already settled.
+    const verdict = this.state.admit(action);
+    if (verdict.blocked) {
+      return this.finish(action, {
+        status: 'block',
+        reasonCode: 'limit_exceeded',
+        reason: verdict.reason,
+        matchedRuleId: verdict.blocked.id,
+        evaluatedSemantically: false,
+      }, startedAt);
+    }
+
+    // Capacity is reserved from here on, so every path must settle it.
+    let decision: GuardDecision;
+    try {
+      decision = await this.decide(action, match.allowedRule?.id);
+    } catch (error) {
+      verdict.rollback();
+      throw error;
+    }
+    if (decision.status === 'allow') verdict.commit();
+    else verdict.rollback();
+
+    return this.finish(action, decision, startedAt);
+  }
+
+  private async decide(action: AgentAction, allowedRuleId: string | undefined): Promise<GuardDecision> {
     if (!this.config.evaluator) {
-      return this.finish(action, this.evaluatorFailureDecision(action, match.allowedRule?.id, 'No semantic evaluator is configured.'), startedAt);
+      return this.evaluatorFailureDecision(action, allowedRuleId, 'No semantic evaluator is configured.');
     }
 
     try {
       const semantic = await this.config.evaluator.evaluate({ policy: this.config.policy, action });
-      return this.finish(action, this.semanticDecision(semantic), startedAt);
+      return this.semanticDecision(semantic);
     } catch (error) {
       const code = error instanceof AnchorEvaluatorError && error.code === 'invalid_response'
         ? 'evaluator_invalid_response'
         : 'evaluator_unavailable';
       const message = error instanceof Error ? error.message : 'Semantic evaluator failed.';
-      return this.finish(action, this.evaluatorFailureDecision(action, match.allowedRule?.id, message, code), startedAt);
+      return this.evaluatorFailureDecision(action, allowedRuleId, message, code);
     }
   }
 

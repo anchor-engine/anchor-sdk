@@ -31,7 +31,7 @@
     "build:esm": "tsc -p tsconfig.esm.json && node scripts/mark-esm.cjs",
     "build:cjs": "tsc -p tsconfig.cjs.json",
     "build:types": "tsc -p tsconfig.types.json",
-    "test": "npm run build && node --test test/anchor.test.js test/edges.test.js test/guard-edges.test.js test/evaluator-edges.test.js test/langchain-edges.test.js test/shell-parse.test.js",
+    "test": "npm run build && node --test test/anchor.test.js test/edges.test.js test/guard-edges.test.js test/evaluator-edges.test.js test/langchain-edges.test.js test/shell-parse.test.js test/state.test.js",
     "check": "npm run test",
     "test:live": "npm run build && node test/live-smoke.js",
     "verify:package": "npm run build && node scripts/verify-package.js",

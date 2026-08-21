@@ -4,6 +4,38 @@ Anchor is a local-first guardrail for instrumented LLM agent actions. It evaluat
 
 The product goal is deliberately narrow: prevent tools that are routed through Anchor from taking actions that violate an approved policy. It cannot protect unwrapped tools or arbitrary operating-system activity outside the host process.
 
+## Stateful limits
+
+Deny and allow rules judge one action at a time, so a chain of individually-permitted
+actions passes. `policy.limits` closes that gap with two primitives:
+
+```ts
+const guard = new AnchorGuard({
+  policy: {
+    goal: 'Summarize the inbox and send one digest.',
+    limits: [
+      // At most one outbound message for the whole run.
+      { id: 'one-digest', match: { effects: ['message'] }, maxCount: 1 },
+
+      // Reading an external page taints the session...
+      { id: 'saw-untrusted', match: { effects: ['read'], targetPatterns: ['https://**'] },
+        marks: ['untrusted-input'] },
+      // ...and tainted sessions may not send or call out.
+      { id: 'no-egress-after-untrusted', match: { effects: ['message', 'network'] },
+        blockedAfter: ['untrusted-input'] },
+    ],
+  },
+  evaluator,
+});
+
+guard.session();        // { counts: { ... }, markers: [ ... ] }
+guard.markSession('untrusted-input');   // taint the guard cannot observe itself
+guard.resetSession();   // between agent runs on a reused guard
+```
+
+A guard instance is the session boundary. Reuse one guard for a run; a fresh guard
+per action disables every limit. See `THREAT_MODEL.md`.
+
 ## Install
 
 ```bash

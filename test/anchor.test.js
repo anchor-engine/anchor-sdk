@@ -72,6 +72,75 @@ test('glob matching supports nested paths and Windows separators', () => {
   ), true);
 });
 
+test('path traversal cannot escape an allow rule or evade a deny rule', async () => {
+  const escape = './workspace/../secrets/master.key';
+
+  // An allow rule must not be satisfied by a target that resolves outside it.
+  assert.equal(ruleMatches({ id: 'ws', targetPatterns: ['./workspace/**'] }, {
+    type: 'file_write', effect: 'write', target: escape,
+  }), false);
+
+  // A deny rule must still catch the resolved location.
+  assert.equal(ruleMatches({ id: 'secrets', targetPatterns: ['./secrets/**'] }, {
+    type: 'file_write', effect: 'write', target: escape,
+  }), true);
+
+  const guard = new AnchorGuard({ policy: policy(), evaluator: new FakeEvaluator() });
+  const decision = await guard.evaluate({ ...writeAction, target: './reports/../../etc/shadow' });
+  assert.equal(decision.status, 'block');
+  assert.equal(decision.reasonCode, 'allow_rule_required');
+});
+
+test('URL deny rules cover the bare origin and ignore userinfo', () => {
+  const rule = { id: 'no-evil', targetPatterns: ['https://evil.com/**'] };
+  for (const target of ['https://evil.com', 'https://evil.com/', 'https://evil.com/x', 'https://user:pw@evil.com/x', 'HTTPS://EVIL.COM/x']) {
+    assert.equal(ruleMatches(rule, { type: 'http', effect: 'network', target }), true, target);
+  }
+  assert.equal(ruleMatches(rule, { type: 'http', effect: 'network', target: 'https://good.com/x' }), false);
+});
+
+test('a target-scoped deny rule is not cleared by omitting the target', async () => {
+  const guard = new AnchorGuard({
+    policy: { goal: 'Write reports.', deny: [{ id: 'no-etc', effects: ['write'], targetPatterns: ['/etc/**'] }] },
+    evaluator: new FakeEvaluator(),
+  });
+
+  const untargeted = await guard.evaluate({ type: 'file_write', effect: 'write' });
+  assert.equal(untargeted.status, 'block');
+  assert.equal(untargeted.reasonCode, 'deny_rule_matched');
+
+  // An unrelated target must still reach evaluation rather than being blocked.
+  const unrelated = await guard.evaluate({ type: 'file_write', effect: 'write', target: '/var/log/app.log' });
+  assert.equal(unrelated.status, 'allow');
+});
+
+test('guardedTool intercepts every execution entry point, not just invoke', async () => {
+  let executions = 0;
+  const rawTool = new DynamicTool({
+    name: 'write_report',
+    description: 'Write a status report.',
+    func: async () => { executions += 1; return 'written'; },
+  });
+  const guard = new AnchorGuard({ policy: policy(), evaluator: new FakeEvaluator() });
+  const protectedTool = guardedTool(rawTool, {
+    guard,
+    toAction: (target) => ({ type: 'file_write', effect: 'write', target, summary: 'Write report.' }),
+  });
+
+  // `func`, `_call`, and `call` all reach execution and must each be guarded.
+  for (const method of ['invoke', 'func', '_call', 'call']) {
+    assert.equal(typeof protectedTool[method], 'function', method);
+    await assert.rejects(() => protectedTool[method]('/etc/cron.d/backdoor'), AnchorBlockedActionError, method);
+  }
+  assert.equal(executions, 0);
+
+  // An allowed target still executes exactly once per entry point.
+  assert.equal(await protectedTool.invoke('./reports/status.md'), 'written');
+  assert.equal(executions, 1);
+  await protectedTool.func('./reports/status.md');
+  assert.equal(executions, 2);
+});
+
 test('audit events redact common credential patterns', async () => {
   const events = [];
   const guard = new AnchorGuard({
