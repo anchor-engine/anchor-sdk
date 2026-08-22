@@ -37,18 +37,31 @@ function escapeGlob(target: string): string {
 const EGRESS: ReadonlySet<ActionEffect> = new Set(['network', 'message']);
 
 export function draftPolicyFromObservations(input: ObservationDraftInput): PolicyDraft {
-  const { goal, observations, scope = 'target', version, constraints } = input;
+  const { goal, scope = 'target', version, constraints } = input;
 
   if (!goal || goal.trim() === '') {
     throw new TypeError('A goal is required to draft a policy.');
   }
-  if (!Array.isArray(observations)) {
+  if (input.observations !== undefined && input.traces !== undefined) {
+    throw new TypeError('Supply observations (one run) or traces (several), not both.');
+  }
+  if (input.observations === undefined && input.traces === undefined) {
+    throw new TypeError('Supply observations (one run) or traces (several runs).');
+  }
+  if (input.traces !== undefined && (!Array.isArray(input.traces)
+      || input.traces.some((trace) => !Array.isArray(trace)))) {
+    throw new TypeError('traces must be an array of runs, each an array of AgentAction.');
+  }
+  if (input.observations !== undefined && !Array.isArray(input.observations)) {
     throw new TypeError('observations must be an array of AgentAction.');
   }
   if (!['effect', 'tool', 'target'].includes(scope)) {
     throw new TypeError(`Unknown scope ${JSON.stringify(scope)}. Use effect, tool, or target.`);
   }
 
+  const traces: readonly (readonly AgentAction[])[] =
+    input.traces ?? [input.observations as readonly AgentAction[]];
+  const observations = traces.flat();
   const warnings: DraftWarning[] = [];
 
   if (observations.length === 0) {
@@ -128,15 +141,38 @@ export function draftPolicyFromObservations(input: ObservationDraftInput): Polic
         }
       }
 
-      if (scope === 'target' && targets.length === 1 && forType.length === 1) {
-        // Utility risk rather than a security one, and the opposite failure: a
-        // single sample may not cover the resources the task legitimately needs.
-        warnings.push({
-          code: 'single_sample',
-          actionType: type,
-          message: `"${type}" was observed once, so it is pinned to a single target. `
-            + 'Legitimate later calls to other resources will be blocked.',
-        });
+      if (scope === 'target' && targets.length > 0) {
+        // Utility risk rather than a security one, and the opposite failure: the
+        // observed targets may not cover the resources the task legitimately
+        // needs. One run cannot tell a stable target from a variable one, which
+        // is the whole reason `traces` exists.
+        const tracesWithType = traces.filter(
+          (trace) => trace.some((action) => action.type === type));
+        const perTrace = tracesWithType.map((trace) => new Set(
+          trace.filter((action) => action.type === type && action.target)
+            .map((action) => action.target!)));
+        const varied = perTrace.some((set, index) => index > 0
+          && (set.size !== perTrace[0].size || [...set].some((t) => !perTrace[0].has(t))));
+
+        if (varied) {
+          // The strongest signal a multi-run draft can give: this argument is not
+          // a constant of the task, so the union is a sample rather than the set.
+          warnings.push({
+            code: 'variable_target',
+            actionType: type,
+            message: `"${type}" used different targets across runs (${
+              perTrace.map((set) => set.size).join(', ')} distinct per run). The observed set `
+              + 'is a sample, not the whole set, so pinning will eventually block a legitimate '
+              + 'value. Widen the pattern by hand or drop targetPatterns for this tool.',
+          });
+        } else if (tracesWithType.length === 1) {
+          warnings.push({
+            code: 'single_sample',
+            actionType: type,
+            message: `"${type}" appears in only one of ${traces.length} run(s), so its pin rests `
+              + 'on a single observation. Record more runs before relying on it.',
+          });
+        }
       }
     }
   }

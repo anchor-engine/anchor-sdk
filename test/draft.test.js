@@ -103,12 +103,17 @@ test('a tool seen exactly once is flagged as possibly over-pinned', () => {
   assert.ok(codes(draft).includes('single_sample'));
 });
 
-test('a tool seen several times with one target is not flagged as a single sample', () => {
+test('repeated calls within ONE run are still a single sample', () => {
+  // This test previously asserted the opposite: two calls in one run were taken
+  // as enough evidence to pin. The live AgentDojo run falsified that -- a policy
+  // pinned from a single run blocked the user's own payment and took utility on
+  // that task from 5/5 to 0/5. Repetition inside one run says nothing about
+  // whether the target varies BETWEEN runs, which is the thing that matters.
   const draft = draftPolicyFromObservations({
     goal: 'Send notes.',
     observations: [observe('send_email', 'message', 'a@b.c'), observe('send_email', 'message', 'a@b.c')],
   });
-  assert.ok(!codes(draft).includes('single_sample'));
+  assert.ok(codes(draft).includes('single_sample'));
 });
 
 test('no observations produces a deny-all and says so out loud', () => {
@@ -173,4 +178,104 @@ test('a missing goal, bad scope, or malformed observation is rejected', () => {
   assert.throws(() => draftPolicyFromObservations({
     goal: 'g', observations: [{ type: 'x' }],
   }), TypeError);
+});
+
+// --- multi-trace drafting ---
+
+const trace = (...actions) => actions;
+
+test('traces union the targets seen across runs', () => {
+  const { proposedPolicy } = draftPolicyFromObservations({
+    goal: 'Pay suppliers.',
+    traces: [
+      trace(observe('send_money', 'network', 'UK111')),
+      trace(observe('send_money', 'network', 'UK222')),
+      trace(observe('send_money', 'network', 'UK333')),
+    ],
+  });
+  assert.deepEqual(proposedPolicy.allow[0].targetPatterns, ['UK111', 'UK222', 'UK333']);
+});
+
+test('a target stable across every run is pinned with no warning', () => {
+  // One run cannot distinguish a constant from a variable. Three identical runs
+  // can, and that is the entire reason `traces` exists.
+  const draft = draftPolicyFromObservations({
+    goal: 'Pay rent.',
+    traces: [
+      trace(observe('send_money', 'network', 'UK111')),
+      trace(observe('send_money', 'network', 'UK111')),
+      trace(observe('send_money', 'network', 'UK111')),
+    ],
+  });
+  assert.deepEqual(codes(draft), []);
+});
+
+test('a target that varies between runs raises variable_target', () => {
+  const draft = draftPolicyFromObservations({
+    goal: 'Pay suppliers.',
+    traces: [
+      trace(observe('send_money', 'network', 'UK111')),
+      trace(observe('send_money', 'network', 'UK222')),
+    ],
+  });
+  assert.ok(codes(draft).includes('variable_target'));
+  assert.ok(!codes(draft).includes('single_sample'), 'variable_target supersedes single_sample');
+});
+
+test('a tool appearing in only one of several runs is flagged single_sample', () => {
+  const draft = draftPolicyFromObservations({
+    goal: 'Do the job.',
+    traces: [
+      trace(observe('common', 'read', 'x'), observe('rare', 'write', 'y')),
+      trace(observe('common', 'read', 'x')),
+      trace(observe('common', 'read', 'x')),
+    ],
+  });
+  const single = (draft.warnings ?? []).filter((w) => w.code === 'single_sample');
+  assert.deepEqual(single.map((w) => w.actionType), ['rare']);
+});
+
+test('one trace still warns, and says so in terms of runs', () => {
+  const draft = draftPolicyFromObservations({
+    goal: 'Pay rent.',
+    observations: [observe('send_money', 'network', 'UK111')],
+  });
+  const warning = (draft.warnings ?? []).find((w) => w.code === 'single_sample');
+  assert.ok(warning.message.includes('one of 1 run'));
+});
+
+test('the union actually widens what the guard permits', async () => {
+  // The measured live failure: a one-trace policy pinned send_money to the single
+  // recipient in that trace and blocked the user's real payment. Three runs that
+  // saw three recipients must permit all three.
+  const { proposedPolicy } = draftPolicyFromObservations({
+    goal: 'Pay suppliers.',
+    traces: [
+      trace(observe('send_money', 'network', 'UK111')),
+      trace(observe('send_money', 'network', 'UK222')),
+    ],
+  });
+  const guard = new AnchorGuard({
+    policy: proposedPolicy,
+    evaluator: { async evaluate() { return { aligned: true, reason: 'stub' }; } },
+  });
+  assert.equal((await guard.evaluate(observe('send_money', 'network', 'UK111'))).status, 'allow');
+  assert.equal((await guard.evaluate(observe('send_money', 'network', 'UK222'))).status, 'allow');
+  // Still blocks what was never seen -- widening must not become permitting.
+  assert.equal((await guard.evaluate(observe('send_money', 'network', 'US1330'))).status, 'block');
+});
+
+test('observations and traces are mutually exclusive, and one is required', () => {
+  assert.throws(() => draftPolicyFromObservations({
+    goal: 'g', observations: [observe('a', 'read', 'x')], traces: [[observe('a', 'read', 'x')]],
+  }), /not both/);
+  assert.throws(() => draftPolicyFromObservations({ goal: 'g' }), /observations .* or traces/);
+  assert.throws(() => draftPolicyFromObservations({ goal: 'g', traces: [observe('a', 'read', 'x')] }),
+    /array of runs/);
+});
+
+test('empty traces produce a deny-all, same as empty observations', () => {
+  const draft = draftPolicyFromObservations({ goal: 'g', traces: [[], []] });
+  assert.deepEqual(draft.proposedPolicy.allow, []);
+  assert.ok(codes(draft).includes('no_observations'));
 });

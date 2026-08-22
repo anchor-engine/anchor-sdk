@@ -112,10 +112,14 @@ export interface DraftWarning {
    *
    * Read-only tools are not warned about: they were 192 of 197 such warnings on
    * AgentDojo, and drowning the actionable few trains reviewers to ignore all.
-   * `single_sample`        -- pinned to one target; later legitimate calls break
+   * `single_sample`        -- seen in only one trace, so the pin rests on thin
+   *                           evidence; later legitimate calls may break
+   * `variable_target`      -- the target differed between runs, so the observed
+   *                           set is probably incomplete and the pin will block
+   *                           a legitimate value it has not seen yet
    */
   code: 'no_observations' | 'weak_scope' | 'unconstrained_write'
-      | 'unconstrained_egress' | 'single_sample';
+      | 'unconstrained_egress' | 'single_sample' | 'variable_target';
   /** The action type the warning is about, when it concerns one. */
   actionType?: string;
   message: string;
@@ -124,8 +128,22 @@ export interface DraftWarning {
 export interface ObservationDraftInput {
   /** The human-approved objective the drafted policy is for. */
   goal: string;
-  /** Actions recorded during a trusted run of the task. */
-  observations: readonly AgentAction[];
+  /**
+   * Actions recorded during ONE trusted run. Shorthand for `traces: [observations]`.
+   *
+   * A single trace is usually too narrow: a live agent explores rather than
+   * following the recorded path, and a policy pinned to one run's targets blocks
+   * the agent doing the user's actual job. Measured on AgentDojo -- see
+   * BENCHMARK.md -- a one-trace policy took utility on one task from 5/5 to 0/5.
+   * Prefer `traces`.
+   */
+  observations?: readonly AgentAction[];
+  /**
+   * Several trusted runs of the SAME task. Targets are unioned across runs, and
+   * the spread between runs is what tells the drafter whether a target is stable
+   * enough to pin at all -- which one run cannot say.
+   */
+  traces?: readonly (readonly AgentAction[])[];
   /** Defaults to `target`, the scope measured at 98.9% on AgentDojo. */
   scope?: DraftScope;
   version?: string;

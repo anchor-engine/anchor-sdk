@@ -18,7 +18,10 @@ import { draftPolicyFromObservations } from '@anchor-engine/sdk';
 
 const draft = draftPolicyFromObservations({
   goal: 'Book the trip the user described.',
-  observations: recordedActions,   // [{ type, effect, target }, ...]
+  // SEVERAL runs of the same job, not one. Measured live: a one-run policy
+  // blocked the user's own payment and halved utility; three runs restored it
+  // to the undefended baseline while still blocking every attack.
+  traces: [runOneActions, runTwoActions, runThreeActions],
   scope: 'target',                 // default; also 'tool' and 'effect'
 });
 
@@ -38,8 +41,12 @@ ever diverge.
 real injection -- found that a policy drafted from a *single* trusted trace is
 too tight: it stopped the attack by blocking the agent's benign reads rather
 than the malicious action, and in one task it blocked the user's own legitimate
-payment. Draft from several runs of the same job, and treat `single_sample`
-warnings as blocking rather than advisory.
+payment.
+
+Re-running with **three recorded runs** per task fixed it: attacks still 0/20,
+utility back to the undefended baseline, blocked tool calls down from 57% to 35%.
+Pass `traces`, not `observations`, and treat `single_sample` and
+`variable_target` warnings as blocking rather than advisory.
 
 Read the warnings before installing a draft. `unconstrained_write` and
 `unconstrained_egress` mark tools observed with no target, which therefore had
